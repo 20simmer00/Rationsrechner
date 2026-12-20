@@ -6,71 +6,215 @@
   <meta name="theme-color" content="#1f2937" />
   <title>Rationsrechner Rindermast</title>
   <link rel="manifest" href="manifest.json" />
-  <link rel="apple-touch-icon" href="icons/icon-192.png" />
+  <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <style>
     :root {
-      --bg: #f8fafc; --card: #ffffff; --text: #1f2937; --muted: #6b7280;
-      --accent: #2563eb; --ok: #10b981; --warn: #f59e0b; --bad: #ef4444;
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --text: #1f2937;
+      --muted: #6b7280;
+      --accent: #2563eb;
+      --ok: #10b981;
+      --warn: #f59e0b;
+      --bad: #ef4444;
       --border: #e5e7eb;
     }
     * { box-sizing: border-box; }
     body {
-      margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-      background: var(--bg); color: var(--text); font-size: 14px;
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
     }
+
+    /* ===== Login ===== */
+    .login-wrap {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      padding: 16px;
+      background: linear-gradient(135deg, #1f2937 0%, #374151 100%);
+    }
+    .login-card {
+      background: #fff;
+      border-radius: 14px;
+      padding: 28px;
+      width: 100%;
+      max-width: 400px;
+      box-shadow: 0 20px 50px rgba(0,0,0,0.25);
+    }
+    .login-card h2 { margin: 0 0 6px; font-size: 20px; }
+    .login-card p { color: var(--muted); font-size: 13px; margin: 0 0 18px; }
+    .login-card .tab { display: flex; gap: 8px; margin-bottom: 16px; }
+    .login-card .tab button {
+      flex: 1; padding: 9px; border: 1px solid var(--border);
+      background: #fff; border-radius: 8px; cursor: pointer; font-size: 14px;
+    }
+    .login-card .tab button.active {
+      background: var(--accent); color: #fff; border-color: var(--accent);
+    }
+    .login-card .field { margin-bottom: 12px; }
+    .login-card .error { color: var(--bad); font-size: 12px; margin-top: 8px; min-height: 16px; }
+
+    /* ===== Header ===== */
     header {
-      background: #1f2937; color: #fff; padding: 10px 16px;
-      display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
-      position: sticky; top: 0; z-index: 50;
+      background: #1f2937;
+      color: #fff;
+      padding: 10px 16px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      position: sticky;
+      top: 0;
+      z-index: 50;
     }
-    header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+    header h1 { font-size: 15px; margin: 0; font-weight: 600; }
     header .spacer { flex: 1; }
     header button, header select {
-      background: rgba(255,255,255,0.1); color: #fff; border: 1px solid rgba(255,255,255,0.2);
-      padding: 6px 10px; border-radius: 6px; font-size: 13px; cursor: pointer;
+      background: rgba(255,255,255,0.1);
+      color: #fff;
+      border: 1px solid rgba(255,255,255,0.2);
+      padding: 6px 10px;
+      border-radius: 6px;
+      font-size: 13px;
+      cursor: pointer;
     }
+    header select { max-width: 180px; }
+    header select option { color: #000; }
+
+    /* ===== Navigation ===== */
     nav {
-      display: flex; gap: 4px; padding: 8px 12px; background: #fff;
-      border-bottom: 1px solid var(--border); overflow-x: auto;
+      display: flex;
+      gap: 4px;
+      padding: 8px 12px;
+      background: #fff;
+      border-bottom: 1px solid var(--border);
+      overflow-x: auto;
     }
     nav button {
-      background: transparent; border: none; padding: 8px 14px; border-radius: 6px;
-      cursor: pointer; font-size: 13px; color: var(--muted); white-space: nowrap;
+      background: transparent;
+      border: none;
+      padding: 8px 14px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 13px;
+      color: var(--muted);
+      white-space: nowrap;
     }
-    nav button.active { background: #eff6ff; color: var(--accent); font-weight: 600; }
+    nav button.active {
+      background: #eff6ff;
+      color: var(--accent);
+      font-weight: 600;
+    }
 
-    main { display: grid; grid-template-columns: 1fr; gap: 16px; padding: 16px; max-width: 1400px; margin: 0 auto; }
+    /* ===== Layout ===== */
+    main {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 16px;
+      padding: 16px;
+      max-width: 1400px;
+      margin: 0 auto;
+    }
     @media (min-width: 1000px) {
       main { grid-template-columns: 2fr 1fr; }
     }
-
     .card {
-      background: var(--card); border: 1px solid var(--border); border-radius: 10px;
-      padding: 14px; box-shadow: 0 1px 2px rgba(0,0,0,0.03);
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.03);
     }
     .card h2 { font-size: 15px; margin: 0 0 10px; font-weight: 600; }
 
-    .form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 12px; }
-    label { display: flex; flex-direction: column; font-size: 12px; color: var(--muted); gap: 4px; }
+    /* ===== Formulare ===== */
+    .form-row {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    label {
+      display: flex;
+      flex-direction: column;
+      font-size: 12px;
+      color: var(--muted);
+      gap: 4px;
+    }
     input, select {
-      padding: 8px; border: 1px solid var(--border); border-radius: 6px;
-      font-size: 14px; background: #fff; color: var(--text); width: 100%;
+      padding: 8px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 14px;
+      background: #fff;
+      color: var(--text);
+      width: 100%;
     }
     input:focus, select:focus { outline: 2px solid var(--accent); border-color: transparent; }
 
+    /* ===== Futtermittel-Zeilen ===== */
     .feed-row {
-      display: grid; grid-template-columns: 2fr 1fr 1fr 60px; gap: 8px;
-      align-items: center; padding: 6px 0; border-bottom: 1px solid var(--border);
+      display: grid;
+      grid-template-columns: 2fr 1fr 1fr 36px;
+      gap: 8px;
+      align-items: center;
+      padding: 6px 0;
+      border-bottom: 1px solid var(--border);
     }
-    .feed-row .remove { background: transparent; border: none; color: var(--bad); cursor: pointer; font-size: 16px; }
+    .feed-row .remove {
+      background: transparent;
+      border: none;
+      color: var(--bad);
+      cursor: pointer;
+      font-size: 18px;
+      line-height: 1;
+    }
     .feed-row .sub { font-size: 11px; color: var(--muted); }
-    .btn-add { background: #eff6ff; color: var(--accent); border: 1px dashed var(--accent); padding: 8px 12px; border-radius: 6px; cursor: pointer; font-size: 13px; width: 100%; margin-top: 8px; }
-    .btn-primary { background: var(--accent); color: #fff; border: none; padding: 10px 16px; border-radius: 6px; cursor: pointer; font-size: 14px; font-weight: 600; }
 
+    .btn-add {
+      background: #eff6ff;
+      color: var(--accent);
+      border: 1px dashed var(--accent);
+      padding: 9px 12px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 13px;
+      width: 100%;
+      margin-top: 8px;
+    }
+    .btn-primary {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      padding: 10px 16px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    .btn-secondary {
+      background: transparent;
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 8px 14px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 13px;
+    }
+
+    /* ===== Bilanz ===== */
     .bilanz-item {
-      display: grid; grid-template-columns: 1fr auto auto; gap: 8px;
-      padding: 4px 0; font-size: 13px; align-items: center;
+      display: grid;
+      grid-template-columns: 1fr auto auto;
+      gap: 8px;
+      padding: 4px 0;
+      font-size: 13px;
+      align-items: center;
     }
     .bilanz-item .val { font-weight: 600; }
     .bilanz-item .soll { color: var(--muted); font-size: 12px; }
@@ -79,51 +223,76 @@
     .status-bad { color: var(--bad); }
 
     .section-title {
-      font-size: 12px; text-transform: uppercase; color: var(--muted);
-      font-weight: 600; margin: 12px 0 6px; letter-spacing: 0.5px;
+      font-size: 12px;
+      text-transform: uppercase;
+      color: var(--muted);
+      font-weight: 600;
+      margin: 12px 0 6px;
+      letter-spacing: 0.5px;
     }
 
+    /* ===== Dialog ===== */
     dialog {
-      border: none; border-radius: 10px; padding: 0; max-width: 600px; width: 92%;
+      border: none;
+      border-radius: 10px;
+      padding: 0;
+      max-width: 600px;
+      width: 92%;
       box-shadow: 0 20px 40px rgba(0,0,0,0.2);
     }
     dialog .content { padding: 16px; }
     dialog h3 { margin: 0 0 12px; font-size: 16px; }
-    dialog .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
+    dialog .actions {
+      display: flex;
+      gap: 8px;
+      justify-content: flex-end;
+      margin-top: 16px;
+    }
 
-    .login-wrap { display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 16px; }
-    .login-card { background: #fff; border-radius: 12px; padding: 24px; width: 100%; max-width: 380px; box-shadow: 0 10px 30px rgba(0,0,0,0.1); }
-    .login-card h2 { margin: 0 0 4px; font-size: 18px; }
-    .login-card p { color: var(--muted); font-size: 13px; margin: 0 0 16px; }
-    .login-card .field { margin-bottom: 12px; }
-    .login-card .error { color: var(--bad); font-size: 12px; margin-top: 8px; }
-    .login-card .tab { display: flex; gap: 8px; margin-bottom: 16px; }
-    .login-card .tab button { flex: 1; padding: 8px; border: 1px solid var(--border); background: #fff; border-radius: 6px; cursor: pointer; }
-    .login-card .tab button.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+    /* ===== Suche ===== */
+    .search-results {
+      max-height: 40vh;
+      overflow: auto;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      margin-top: 6px;
+      background: #fff;
+    }
+    .search-item {
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      cursor: pointer;
+      font-size: 13px;
+    }
+    .search-item:hover { background: #eff6ff; }
+    .search-item .sub { font-size: 11px; color: var(--muted); }
 
     .hidden { display: none !important; }
-    .loading { text-align: center; padding: 40px; color: var(--muted); }
   </style>
 </head>
 <body>
 
-<!-- LOGIN -->
+<!-- ===== LOGIN ===== -->
 <div id="loginView" class="login-wrap hidden">
   <div class="login-card">
     <h2>Rationsrechner Rindermast</h2>
-    <p>Bitte melden Sie sich an, um Ihre Rationen zu synchronisieren.</p>
+    <p>Anmelden oder registrieren, um Rationen zu synchronisieren.</p>
     <div class="tab">
       <button id="tabLogin" class="active">Anmelden</button>
       <button id="tabSignup">Registrieren</button>
     </div>
-    <div class="field"><label>E-Mail<input id="email" type="email" autocomplete="email" /></label></div>
-    <div class="field"><label>Passwort<input id="password" type="password" autocomplete="current-password" /></label></div>
+    <div class="field">
+      <label>E-Mail<input id="email" type="email" autocomplete="email" /></label>
+    </div>
+    <div class="field">
+      <label>Passwort<input id="password" type="password" autocomplete="current-password" /></label>
+    </div>
     <button id="authBtn" class="btn-primary" style="width:100%">Anmelden</button>
     <div id="authError" class="error"></div>
   </div>
 </div>
 
-<!-- APP -->
+<!-- ===== APP ===== -->
 <div id="appView" class="hidden">
   <header>
     <h1>Rationsrechner Rindermast</h1>
@@ -141,6 +310,7 @@
   </nav>
 
   <main>
+    <!-- ===== TAB: RATION ===== -->
     <section id="tab-ration">
       <div class="card">
         <h2>Ration bearbeiten</h2>
@@ -155,6 +325,7 @@
       </div>
     </section>
 
+    <!-- ===== TAB: FUTTERMITTEL ===== -->
     <section id="tab-futtermittel" class="hidden">
       <div class="card">
         <h2>Futtermittel</h2>
@@ -164,6 +335,7 @@
       </div>
     </section>
 
+    <!-- ===== TAB: MISCHUNGEN ===== -->
     <section id="tab-mischungen" class="hidden">
       <div class="card">
         <h2>Mischungen</h2>
@@ -172,6 +344,7 @@
       </div>
     </section>
 
+    <!-- ===== TAB: SOLLWERTE ===== -->
     <section id="tab-sollwerte" class="hidden">
       <div class="card">
         <h2>Sollwerte (Gruber Tabelle)</h2>
@@ -179,6 +352,7 @@
       </div>
     </section>
 
+    <!-- ===== BILANZ (rechts) ===== -->
     <aside class="card" id="bilanzCard">
       <h2>Bilanz je Tier und Tag</h2>
       <div id="bilanzContent"></div>
@@ -186,7 +360,7 @@
   </main>
 </div>
 
-<!-- DIALOG: Futtermittel hinzufügen/bearbeiten -->
+<!-- ===== DIALOG: Futtermittel hinzufügen/bearbeiten ===== -->
 <dialog id="feedDialog">
   <div class="content">
     <h3 id="feedDialogTitle">Futtermittel</h3>
@@ -220,8 +394,20 @@
       <label>Preis €/dt FM<input id="feedPreis" type="number" step="0.01" /></label>
     </div>
     <div class="actions">
-      <button id="feedCancel" style="background:transparent;border:1px solid var(--border);padding:8px 14px;border-radius:6px;cursor:pointer">Abbrechen</button>
+      <button id="feedCancel" class="btn-secondary">Abbrechen</button>
       <button id="feedSave" class="btn-primary">Speichern</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- ===== DIALOG: Futtermittel-Suche ===== -->
+<dialog id="searchDialog">
+  <div class="content">
+    <h3>Futtermittel auswählen</h3>
+    <input id="searchInput" placeholder="Name oder Nummer eingeben..." />
+    <div id="searchResults" class="search-results"></div>
+    <div class="actions">
+      <button id="searchCancel" class="btn-secondary">Abbrechen</button>
     </div>
   </div>
 </dialog>
