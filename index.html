@@ -303,12 +303,13 @@
   </header>
 
   <nav>
-    <button data-tab="ration" class="active">Ration</button>
-    <button data-tab="futtermittel">Futtermittel</button>
-    <button data-tab="mischungen">Mischungen</button>
-    <button data-tab="sollwerte">Sollwerte</button>
-  </nav>
-
+  <button data-tab="ration" class="active">Ration</button>
+  <button data-tab="mischungen">Mischungen</button>
+  <button data-tab="futterplan">Futterplan</button>
+  <button data-tab="futtermittel">Futtermittel</button>
+  <button data-tab="sollwerte">Sollwerte</button>
+</nav>
+  
   <main>
     <!-- ===== TAB: RATION ===== -->
     <section id="tab-ration">
@@ -320,7 +321,8 @@
           </label>
         </div>
         <div id="feedList"></div>
-        <button class="btn-add" id="addFeedBtn">+ Futtermittel hinzufügen</button>
+  <button class="btn-add" id="addFeedBtn">+ Futtermittel hinzufügen</button>
+  <button class="btn-add" id="addMischungToRationBtn" style="margin-top:6px">+ Mischung einfügen</button>
         <button class="btn-primary" id="saveRationBtn" style="margin-top:12px;width:100%">Ration speichern</button>
       </div>
     </section>
@@ -336,13 +338,30 @@
     </section>
 
     <!-- ===== TAB: MISCHUNGEN ===== -->
-    <section id="tab-mischungen" class="hidden">
-      <div class="card">
-        <h2>Mischungen</h2>
-        <button class="btn-primary" id="newMischungBtn">+ Neue Mischung</button>
-        <div id="mischungList" style="margin-top:10px"></div>
-      </div>
-    </section>
+  <section id="tab-mischungen" class="hidden">
+  <div class="card">
+    <h2>Mischungen</h2>
+    <button class="btn-primary" id="newMischungBtn">+ Neue Mischung</button>
+    <div id="mischungList" style="margin-top:10px"></div>
+  </div>
+  <div class="card hidden" id="mischungEditorCard" style="margin-top:16px">
+    <h2>Mischung bearbeiten</h2>
+    <div id="mischungEditorContent"></div>
+  </div>
+</section>
+
+<section id="tab-futterplan" class="hidden">
+  <div class="card">
+    <h2>Futterplan (Mastabschnitte)</h2>
+    <button class="btn-primary" id="newFutterplanBtn">+ Neuer Futterplan</button>
+    <div id="futterplanContent" style="margin-top:10px"></div>
+    <button class="btn-add" id="addAbschnittBtn">+ Abschnitt hinzufügen</button>
+  </div>
+  <div class="card" style="margin-top:16px">
+    <h2>Gesamtverbrauch</h2>
+    <div id="futterplanSummary"></div>
+  </div>
+</section>
 
     <!-- ===== TAB: SOLLWERTE ===== -->
     <section id="tab-sollwerte" class="hidden">
