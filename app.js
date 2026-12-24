@@ -1,17 +1,16 @@
 // ============================================================
-//  RATIONSRECHNER RINDERMAST – app.js (Vollversion)
-//  Enthält: Rationen, Mischungen (editierbar + in Ration),
-//           Futterplan (Mastabschnitte), CSV-Loader, Supabase
+//  RATIONSRECHNER RINDERMAST – app.js (Stufe 1)
+//  Optionaler Login via Supabase. Ohne Login lokal.
 // ============================================================
 
-const SUPABASE_URL = 'https://dczqgdimcqyyiooudbga.supabase.co/';
-const SUPABASE_KEY = 'sb_publishable_CkUUQ3Rgd4fpEnFCIcYtKA_bH_fXOuT';
+const SUPABASE_URL = 'https://DEIN-PROJEKT.supabase.co';
+const SUPABASE_KEY = 'DEIN-ANON-KEY';
 const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
 // ============================================================
-//  SOLLWERTE (alle 71 Zeilen – fest eingebaut)
+//  ORIGINAL-SOLLWERTE (aus Gruber-Tabelle, 71 Zeilen)
 // ============================================================
-const SOLLWERTE_BASE = [
+const SOLLWERTE_ORIGINAL = [
   {id:1,name:"Fresserfütterung LM 100 - mittl. ZN 1000 g",tm_g:1700,andf_pct:25,cp_g:264,cp_kg_tm:152,me_mj:20.4,me_kg_tm:11.77,ca_g:16.6,p_g:7.7,mg_g:3,na_g:2.5,k_g:17.5,lm:100,fe:50,cu:10,zn:50,mn:50,co:0.2,j:0.5,se:0.2},
   {id:2,name:"Fresserfütterung LM 100 - mittl. ZN 1150 g",tm_g:1800,andf_pct:25,cp_g:296,cp_kg_tm:162,me_mj:22.5,me_kg_tm:12.3,ca_g:18.5,p_g:8.6,mg_g:3.3,na_g:2.8,k_g:18.5,lm:100,fe:50,cu:10,zn:50,mn:50,co:0.2,j:0.5,se:0.2},
   {id:3,name:"Fresserfütterung LM 100 - mittl. ZN 1300 g",tm_g:1900,andf_pct:25,cp_g:330,cp_kg_tm:171,me_mj:24.7,me_kg_tm:12.78,ca_g:20.4,p_g:9.5,mg_g:3.6,na_g:3,k_g:19.5,lm:100,fe:50,cu:10,zn:50,mn:50,co:0.2,j:0.5,se:0.2},
@@ -91,15 +90,30 @@ const EIGENE_FEEDS = [
 // ============================================================
 let state = {
   user: null,
-  sollwerte: SOLLWERTE_BASE,
+  loggedIn: false,
+  sollwerte: [],
   futtermittel: [],
   mischungen: [],
   rationen: [],
   currentRation: null,
   currentMischung: null,
-  futterplan: [],
-  currentFutterplan: null
+  bilanzMode: 'simple', // 'simple' | 'extended'
+  tiergruppe: null,
+  zunahme: null,
+  praxiskorrektur: false,
+  energiesystem: 'gfE2001'
 };
+
+// ============================================================
+//  HILFSFUNKTIONEN
+// ============================================================
+function lsGet(key, fallback) {
+  try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; }
+  catch (e) { return fallback; }
+}
+function lsSet(key, val) {
+  try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {}
+}
 
 // ============================================================
 //  CSV-PARSER
@@ -144,128 +158,152 @@ async function loadCSVFeeds() {
 }
 
 // ============================================================
-//  DOM / LOGIN (unverändert)
+//  SOLLWERTE-ERWEITERUNG (1000–1800 g)
+// ============================================================
+function extendSollwerte(base) {
+  // Gruppieren nach Tiergruppe (Name ohne ZN-Teil) + LM
+  const groups = {};
+  base.forEach(s => {
+    const m = s.name.match(/^(.*?)\s+LM\s+(\d+)\s*-/);
+    if (!m) return;
+    const key = m[1].trim() + '|' + m[2];
+    (groups[key] = groups[key] || []).push({ ...s, _zn: parseInt((s.name.match(/ZN\s+(\d+)\s*g/) || [])[1] || 0) });
+  });
+  const extended = [...base];
+  let newId = 1000;
+  Object.values(groups).forEach(arr => {
+    arr.sort((a,b) => a._zn - b._zn);
+    if (!arr.length) return;
+    const first = arr[0], last = arr[arr.length - 1];
+    // Nach unten bis 1000 g
+    for (let zn = first._zn - 50; zn >= 1000; zn -= 50) {
+      const ref1 = arr[0], ref2 = arr[1] || arr[0];
+      const t = (zn - ref1._zn) / ((ref2._zn - ref1._zn) || 1);
+      const ex = extrapolate(ref1, ref2, t);
+      ex.id = newId++;
+      ex.name = ex.name.replace(/ZN\s+\d+\s*g/, `ZN ${zn} g`);
+      ex._zn = zn;
+      extended.push(ex);
+    }
+    // Nach oben bis 1800 g
+    for (let zn = last._zn + 50; zn <= 1800; zn += 50) {
+      const ref1 = arr[arr.length - 2] || arr[arr.length - 1], ref2 = last;
+      const t = (zn - ref2._zn) / ((ref2._zn - ref1._zn) || 1);
+      const ex = extrapolate(ref2, ref1, t, true);
+      ex.id = newId++;
+      ex.name = ex.name.replace(/ZN\s+\d+\s*g/, `ZN ${zn} g`);
+      ex._zn = zn;
+      extended.push(ex);
+    }
+  });
+  return extended;
+}
+
+function extrapolate(ref, other, t, reverse = false) {
+  const val = (a, b) => reverse ? (a + (b - a) * t) : (a + (b - a) * t);
+  const keys = ['tm_g','andf_pct','cp_g','cp_kg_tm','me_mj','me_kg_tm','ca_g','p_g','mg_g','na_g','k_g','fe','cu','zn','mn','co','j','se'];
+  const out = { ...ref };
+  keys.forEach(k => {
+    const a = ref[k] || 0, b = other[k] || 0;
+    out[k] = reverse ? (a + (b - a) * t) : (a + (b - a) * t);
+  });
+  return out;
+}
+
+// ============================================================
+//  LOGIN (optional)
 // ============================================================
 const loginView = document.getElementById('loginView');
 const appView = document.getElementById('appView');
-let authMode = 'login';
 
-document.getElementById('tabLogin').onclick = () => {
-  authMode = 'login';
-  document.getElementById('tabLogin').classList.add('active');
-  document.getElementById('tabSignup').classList.remove('active');
-  document.getElementById('authBtn').textContent = 'Anmelden';
-};
-document.getElementById('tabSignup').onclick = () => {
-  authMode = 'signup';
-  document.getElementById('tabSignup').classList.add('active');
-  document.getElementById('tabLogin').classList.remove('active');
-  document.getElementById('authBtn').textContent = 'Registrieren';
-};
+function showLogin() { loginView.classList.remove('hidden'); appView.classList.add('hidden'); }
+function showApp() { loginView.classList.add('hidden'); appView.classList.remove('hidden'); }
 
 document.getElementById('authBtn').onclick = async () => {
   const email = document.getElementById('email').value.trim();
   const password = document.getElementById('password').value;
   const errEl = document.getElementById('authError');
   errEl.textContent = '';
-  if (!email || !password) { errEl.textContent = 'Bitte E-Mail und Passwort eingeben.'; return; }
-  let res;
+  if (!email || !password) { errEl.textContent = 'Bitte E-Mail und Passwort.'; return; }
   try {
-    if (authMode === 'login') res = await sb.auth.signInWithPassword({ email, password });
-    else res = await sb.auth.signUp({ email, password });
-  } catch (e) { errEl.textContent = 'Netzwerkfehler: ' + e.message; return; }
-  if (res.error) { errEl.textContent = res.error.message; return; }
-  if (authMode === 'signup' && res.data.user && !res.data.session) { errEl.textContent = 'Bitte bestätige deine E-Mail-Adresse.'; return; }
-  state.user = res.data.user;
-  await initApp();
+    const res = await sb.auth.signInWithPassword({ email, password });
+    if (res.error) { errEl.textContent = res.error.message; return; }
+    state.user = res.data.user;
+    state.loggedIn = true;
+    showApp();
+    await initApp();
+  } catch (e) { errEl.textContent = e.message; }
 };
-
-document.getElementById('logoutBtn').onclick = async () => { await sb.auth.signOut(); location.reload(); };
+document.getElementById('skipLogin').onclick = () => { state.loggedIn = false; showApp(); initApp(); };
 
 sb.auth.onAuthStateChange(async (event, session) => {
-  if (session) { state.user = session.user; await initApp(); }
-  else { loginView.classList.remove('hidden'); appView.classList.add('hidden'); }
+  if (session) { state.user = session.user; state.loggedIn = true; showApp(); await initApp(); }
 });
 
 // ============================================================
 //  INIT
 // ============================================================
 async function initApp() {
-  loginView.classList.add('hidden');
-  appView.classList.remove('hidden');
+  // Sollwerte: Original + benutzerdefinierte Anpassungen + Erweiterung
+  const custom = lsGet('sollwerteCustom', {});
+  let base = SOLLWERTE_ORIGINAL.map(s => ({ ...s, ...(custom[s.id] || {}) }));
+  state.sollwerte = extendSollwerte(base);
 
+  // Futtermittel: CSV + eigene
   let csvFeeds = [];
-  try {
-    csvFeeds = await loadCSVFeeds();
-    console.log('CSV geladen:', csvFeeds.length, 'Futtermittel');
-  } catch (e) { console.error('CSV-Fehler:', e); }
-
+  try { csvFeeds = await loadCSVFeeds(); } catch (e) { console.error('CSV:', e); }
   const eigene = EIGENE_FEEDS.map(f => ({ ...f, andfom: f.an, st_zu: f.st, preis_dt_fm: f.preis_dt_fm || 0, ist_eigen: false }));
+  const own = lsGet('ownFeeds', []);
+  // Preise überschreiben
+  const priceOverrides = lsGet('priceOverrides', {});
+  const feeds = [...csvFeeds, ...eigene, ...own].map(f => ({ ...f, preis_dt_fm: priceOverrides[f.id] ?? f.preis_dt_fm ?? 0 }));
+  state.futtermittel = feeds;
 
-  let ownFeeds = [];
-  try { const { data } = await sb.from('futtermittel').select('*').eq('ist_eigen', true); ownFeeds = data || []; } catch (e) {}
-  if (!ownFeeds.length) { try { ownFeeds = JSON.parse(localStorage.getItem('ownFeeds') || '[]'); } catch (e) {} }
+  // Rationen + Mischungen
+  state.rationen = lsGet('rationen', []);
+  state.mischungen = lsGet('mischungen', []);
 
-  state.futtermittel = [...csvFeeds, ...eigene, ...ownFeeds];
-
-  let rationen = [], mischungen = [], futterplan = [];
-  try { const { data } = await sb.from('rationen').select('*').order('updated_at', { ascending: false }); rationen = data || []; } catch (e) {}
-  try { const { data } = await sb.from('mischungen').select('*'); mischungen = data || []; } catch (e) {}
-  try { const { data } = await sb.from('futterplan').select('*'); futterplan = data || []; } catch (e) {}
-
-  if (!rationen.length) { try { rationen = JSON.parse(localStorage.getItem('rationen') || '[]'); } catch (e) {} }
-  if (!mischungen.length) { try { mischungen = JSON.parse(localStorage.getItem('mischungen') || '[]'); } catch (e) {} }
-  if (!futterplan.length) { try { futterplan = JSON.parse(localStorage.getItem('futterplan') || '[]'); } catch (e) {} }
-
-  state.rationen = rationen;
-  state.mischungen = mischungen;
-  state.futterplan = futterplan;
-  state.currentRation = rationen[0] || null;
-  state.currentMischung = mischungen[0] || null;
-  state.currentFutterplan = futterplan[0] || null;
-
+  // UI befüllen
+  buildTiergruppeSelect();
+  buildZunahmeSelect();
   renderAll();
+
+  // Events
+  document.getElementById('tiergruppeSelect').onchange = e => { state.tiergruppe = e.target.value; buildZunahmeSelect(); };
+  document.getElementById('zunahmeSelect').onchange = e => { state.zunahme = parseInt(e.target.value); renderBilanz(); };
+  document.getElementById('praxiskorrekturChk').onchange = e => { state.praxiskorrektur = e.target.checked; renderBilanz(); };
+  document.getElementById('energiesystemSelect').onchange = e => { state.energiesystem = e.target.value; renderBilanz(); };
+  document.getElementById('bilanzSimpleBtn').onclick = () => { state.bilanzMode = 'simple'; renderBilanz(); };
+  document.getElementById('bilanzExtendedBtn').onclick = () => { state.bilanzMode = 'extended'; renderBilanz(); };
 }
 
 // ============================================================
-//  RENDER ALL
+//  TIERGRUPPE / ZUNAHME
 // ============================================================
-function renderAll() {
-  renderRationSelect();
-  renderSollwertSelect();
-  renderFeeds();
-  renderBilanz();
-  renderFeedTable();
-  renderMischungen();
-  renderMischungEditor();
-  renderSollwertTable();
-  renderFutterplan();
+function buildTiergruppeSelect() {
+  const sel = document.getElementById('tiergruppeSelect');
+  const groups = [...new Set(state.sollwerte.map(s => (s.name.match(/^(.*?)\s+LM\s+\d+/) || [])[1]).filter(Boolean))];
+  sel.innerHTML = groups.map(g => `<option value="${g}">${g}</option>`).join('');
+  if (!state.tiergruppe) state.tiergruppe = groups[0];
+  sel.value = state.tiergruppe;
+}
+function buildZunahmeSelect() {
+  const sel = document.getElementById('zunahmeSelect');
+  const arr = state.sollwerte.filter(s => s.name.startsWith(state.tiergruppe));
+  const zns = [...new Set(arr.map(s => parseInt((s.name.match(/ZN\s+(\d+)\s*g/) || [])[1]).filter(Boolean)))];
+  sel.innerHTML = zns.map(z => `<option value="${z}">${z} g</option>`).join('');
+  if (!state.zunahme || !zns.includes(state.zunahme)) state.zunahme = zns[0];
+  sel.value = state.zunahme;
 }
 
 // ============================================================
-//  RATION (wie vorher)
+//  RATION: Futtermittel-Liste
 // ============================================================
-function renderRationSelect() {
-  const sel = document.getElementById('rationSelect');
-  if (!sel) return;
-  sel.innerHTML = state.rationen.map(r => `<option value="${r.id}">${r.name}</option>`).join('') || '<option value="">– keine –</option>';
-  if (state.currentRation) sel.value = state.currentRation.id;
-  sel.onchange = () => { state.currentRation = state.rationen.find(r => r.id === sel.value) || null; renderAll(); };
-}
-
-function renderSollwertSelect() {
-  const sel = document.getElementById('sollwertSelect');
-  if (!sel) return;
-  sel.innerHTML = state.sollwerte.map(s => `<option value="${s.id}">${s.name}</option>`).join('');
-  if (state.currentRation?.sollwert_id) sel.value = state.currentRation.sollwert_id;
-  sel.onchange = () => { if (state.currentRation) { state.currentRation.sollwert_id = parseInt(sel.value); renderBilanz(); } };
-}
-
 function renderFeeds() {
   const list = document.getElementById('feedList');
   if (!list) return;
   const r = state.currentRation;
-  if (!r) { list.innerHTML = '<p style="color:var(--muted)">Keine Ration ausgewählt.</p>'; return; }
+  if (!r) { list.innerHTML = '<p style="color:var(--muted)">Noch keine Ration – bitte Futtermittel hinzufügen.</p>'; return; }
   list.innerHTML = (r.komponenten || []).map((k, idx) => {
     let f;
     if (k.type === 'mischung') {
@@ -291,58 +329,73 @@ function renderFeeds() {
     };
   });
   list.querySelectorAll('button[data-remove]').forEach(btn => {
-    btn.onclick = e => { const idx = parseInt(e.target.dataset.remove); state.currentRation.komponenten.splice(idx, 1); renderFeeds(); renderBilanz(); };
+    btn.onclick = e => {
+      const idx = parseInt(e.target.dataset.remove);
+      state.currentRation.komponenten.splice(idx, 1);
+      renderFeeds(); renderBilanz();
+    };
   });
 }
 
+// ============================================================
+//  MISCHUNG → FUTTERMITTEL-AGGREGAT
+// ============================================================
 function mischungToFeed(m) {
-  // Aggregiert alle Komponenten einer Mischung zu einem einzigen Futtermittel-Objekt (pro kg FM)
   const komp = m.komponenten || [];
-  let tm_sum = 0, me_sum = 0, cp_sum = 0, andf_sum = 0, st_sum = 0, bst_sum = 0, ca_sum = 0, p_sum = 0, mg_sum = 0, na_sum = 0, k_sum = 0, preis_sum = 0;
-  let gewicht = 0;
+  let tm=0, me=0, cp=0, andf=0, st=0, bst=0, ca=0, p=0, mg=0, na=0, k=0, preis=0, gewicht=0;
   komp.forEach(k => {
     const f = state.futtermittel.find(x => x.id === k.feed_id);
     if (!f) return;
     const fm = k.fm_kg || 0;
     gewicht += fm;
-    tm_sum += fm * f.tm_g / 1000;
-    me_sum += fm * (f.me || 0) * f.tm_g / 1000;
-    cp_sum += fm * (f.cp || 0) * f.tm_g / 1000;
-    andf_sum += fm * (f.andfom || 0) * f.tm_g / 1000;
-    st_sum += fm * (f.st_zu || 0) * f.tm_g / 1000;
-    bst_sum += fm * (f.bst || 0) * f.tm_g / 1000;
-    ca_sum += fm * (f.ca || 0) * f.tm_g / 1000;
-    p_sum += fm * (f.p || 0) * f.tm_g / 1000;
-    mg_sum += fm * (f.mg || 0) * f.tm_g / 1000;
-    na_sum += fm * (f.na || 0) * f.tm_g / 1000;
-    k_sum += fm * (f.k || 0) * f.tm_g / 1000;
-    preis_sum += fm * (f.preis_dt_fm || 0) / 100;
+    tm += fm * f.tm_g / 1000;
+    me += fm * (f.me || 0) * f.tm_g / 1000;
+    cp += fm * (f.cp || 0) * f.tm_g / 1000;
+    andf += fm * (f.andfom || 0) * f.tm_g / 1000;
+    st += fm * (f.st_zu || 0) * f.tm_g / 1000;
+    bst += fm * (f.bst || 0) * f.tm_g / 1000;
+    ca += fm * (f.ca || 0) * f.tm_g / 1000;
+    p += fm * (f.p || 0) * f.tm_g / 1000;
+    mg += fm * (f.mg || 0) * f.tm_g / 1000;
+    na += fm * (f.na || 0) * f.tm_g / 1000;
+    k += fm * (f.k || 0) * f.tm_g / 1000;
+    preis += fm * (f.preis_dt_fm || 0) / 100;
   });
   if (gewicht === 0) return null;
-  const tm_g = (tm_sum / gewicht) * 1000;
-  const me = tm_sum > 0 ? me_sum / tm_sum : 0;
-  const cp = tm_sum > 0 ? cp_sum / tm_sum : 0;
-  const andfom = tm_sum > 0 ? andf_sum / tm_sum : 0;
-  const st_zu = tm_sum > 0 ? st_sum / tm_sum : 0;
-  const bst = tm_sum > 0 ? bst_sum / tm_sum : 0;
-  const ca = tm_sum > 0 ? ca_sum / tm_sum : 0;
-  const p = tm_sum > 0 ? p_sum / tm_sum : 0;
-  const mg = tm_sum > 0 ? mg_sum / tm_sum : 0;
-  const na = tm_sum > 0 ? na_sum / tm_sum : 0;
-  const k = tm_sum > 0 ? k_sum / tm_sum : 0;
-  const preis_dt_fm = (preis_sum / gewicht) * 100;
+  const tm_g = (tm / gewicht) * 1000;
   return {
-    id: 'mischung-' + m.id,
-    name: 'Mischung: ' + m.name,
-    tm_g, me, cp, andfom, st_zu, bst, ca, p, mg, na, k,
-    preis_dt_fm, typ: 'KF', ist_eigen: false
+    id: 'mischung-' + m.id, name: 'Mischung: ' + m.name,
+    tm_g,
+    me: tm > 0 ? me / tm : 0,
+    cp: tm > 0 ? cp / tm : 0,
+    andfom: tm > 0 ? andf / tm : 0,
+    st_zu: tm > 0 ? st / tm : 0,
+    bst: tm > 0 ? bst / tm : 0,
+    ca: tm > 0 ? ca / tm : 0,
+    p: tm > 0 ? p / tm : 0,
+    mg: tm > 0 ? mg / tm : 0,
+    na: tm > 0 ? na / tm : 0,
+    k: tm > 0 ? k / tm : 0,
+    preis_dt_fm: (preis / gewicht) * 100,
+    typ: 'KF', ist_eigen: false
   };
 }
 
+// ============================================================
+//  BILANZBERECHNUNG
+// ============================================================
+function getSollwert() {
+  // Passender Sollwert: Tiergruppe + Zunahme (erste passende Zeile)
+  return state.sollwerte.find(s =>
+    s.name.startsWith(state.tiergruppe) &&
+    (s.name.match(/ZN\s+(\d+)\s*g/) || [])[1] == state.zunahme
+  ) || state.sollwerte.find(s => s.name.startsWith(state.tiergruppe));
+}
+
 function berechneBilanz(r) {
-  const sw = state.sollwerte.find(s => s.id === r.sollwert_id) || state.sollwerte[0];
+  const sw = getSollwert();
   if (!sw) return null;
-  const sum = { tm_kg:0, me:0, cp:0, andfom:0, andfom_gf:0, st_zu:0, bst:0, ca:0, p:0, mg:0, na:0, k:0, cost:0 };
+  const sum = { tm_kg:0, me:0, cp:0, andfom:0, andfom_gf:0, st_zu:0, bst:0, ca:0, p:0, mg:0, na:0, k:0, cl:0, cost:0 };
   (r.komponenten || []).forEach(k => {
     let f;
     if (k.type === 'mischung') {
@@ -366,49 +419,199 @@ function berechneBilanz(r) {
     sum.mg += (f.mg || 0) * tmKg;
     sum.na += (f.na || 0) * tmKg;
     sum.k += (f.k || 0) * tmKg;
+    sum.cl += (f.cl || 0) * tmKg;
     sum.cost += ((f.preis_dt_fm || 0) * (k.fm_kg || 0)) / 100;
   });
-  return { sum, sw };
+  // Praxiskorrektur: CP-Soll um 0,9 % erhöhen
+  let cpSoll = sw.cp_g || 0;
+  if (state.praxiskorrektur) cpSoll = cpSoll * 1.009;
+  return { sum, sw, cpSoll };
 }
 
 function renderBilanz() {
   const r = state.currentRation;
   const el = document.getElementById('bilanzContent');
   if (!el) return;
-  if (!r) { el.innerHTML = '<p style="color:var(--muted)">Keine Ration ausgewählt.</p>'; return; }
   const b = berechneBilanz(r);
-  if (!b) { el.innerHTML = '<p style="color:var(--muted)">Sollwert fehlt.</p>'; return; }
-  const { sum, sw } = b;
-  const fmt = n => n.toLocaleString('de-DE', { maximumFractionDigits: 2 });
+  if (!b) { el.innerHTML = '<p style="color:var(--muted)">Keine Ration ausgewählt.</p>'; return; }
+  const { sum, sw, cpSoll } = b;
+  const fmt = n => (Math.round(n*100)/100).toLocaleString('de-DE');
   const pct = (ist, soll) => (soll > 0 ? ((ist - soll) / soll * 100).toFixed(1) : '–');
   const cls = (ist, soll, tol = 10) => {
     if (soll <= 0) return 'status-ok';
-    const d = Math.abs(((ist - soll) / soll) * 100);
+    const d = Math.abs((ist - soll) / soll * 100);
     return d <= tol ? 'status-ok' : d <= 20 ? 'status-warn' : 'status-bad';
   };
   const row = (label, ist, unit, soll, p, c) =>
     `<div class="bilanz-item"><span>${label}</span><span class="val ${c}">${ist} ${unit}</span><span class="soll">${soll ? 'Soll ' + soll : ''} ${p ? p + '%' : ''}</span></div>`;
   const andfPct = sum.tm_kg > 0 ? ((sum.andfom_gf / (sum.tm_kg * 1000)) * 100).toFixed(1) : '0';
-  el.innerHTML = `
+  let html = `
     <p style="font-size:12px;color:var(--muted);margin:0 0 8px">${sw.name}<br/>Futterkosten: <b>${fmt(sum.cost)} €/Tag</b></p>
     <div class="section-title">Grundnährstoffe</div>
     ${row('Trockenmasse', fmt(sum.tm_kg), 'kg', fmt(sw.tm_g/1000), pct(sum.tm_kg, sw.tm_g/1000), cls(sum.tm_kg, sw.tm_g/1000))}
     ${row('Energie ME', fmt(sum.me), 'MJ', fmt(sw.me_mj), pct(sum.me, sw.me_mj), cls(sum.me, sw.me_mj))}
-    ${row('Rohprotein', fmt(sum.cp), 'g', fmt(sw.cp_g), pct(sum.cp, sw.cp_g), cls(sum.cp, sw.cp_g))}
-    <div class="section-title">Pansen & Struktur</div>
+    ${row('Rohprotein', fmt(sum.cp), 'g', fmt(cpSoll), pct(sum.cp, cpSoll), cls(sum.cp, cpSoll))}
     ${row('aNDFom gesamt', fmt(sum.andfom), 'g', '', '', '')}
     ${row('aNDFom aus GF', andfPct, '%', sw.andf_pct + '%', '', 'status-ok')}
-    <div class="section-title">Mineralstoffe</div>
-    ${row('Calcium', fmt(sum.ca), 'g', fmt(sw.ca_g), pct(sum.ca, sw.ca_g), cls(sum.ca, sw.ca_g))}
-    ${row('Phosphor', fmt(sum.p), 'g', fmt(sw.p_g), pct(sum.p, sw.p_g), cls(sum.p, sw.p_g))}
-    ${row('Magnesium', fmt(sum.mg), 'g', fmt(sw.mg_g), pct(sum.mg, sw.mg_g), cls(sum.mg, sw.mg_g))}
-    ${row('Natrium', fmt(sum.na), 'g', fmt(sw.na_g), pct(sum.na, sw.na_g), cls(sum.na, sw.na_g))}
-    ${row('Kalium', fmt(sum.k), 'g', fmt(sw.k_g), pct(sum.k, sw.k_g), cls(sum.k, sw.k_g))}
   `;
+  if (state.bilanzMode === 'extended') {
+    const dcab = ((sum.na / 23) + (sum.k / 39.1) - (sum.cl / 35.5)) / (sum.tm_kg || 1);
+    html += `
+      <div class="section-title">Erweitert</div>
+      ${row('Stärke + Zucker', fmt(sum.st_zu), 'g', '', '', '')}
+      ${row('Beständige Stärke', fmt(sum.bst), 'g', '', '', '')}
+      ${row('Calcium', fmt(sum.ca), 'g', fmt(sw.ca_g), pct(sum.ca, sw.ca_g), cls(sum.ca, sw.ca_g))}
+      ${row('Phosphor', fmt(sum.p), 'g', fmt(sw.p_g), pct(sum.p, sw.p_g), cls(sum.p, sw.p_g))}
+      ${row('Magnesium', fmt(sum.mg), 'g', fmt(sw.mg_g), pct(sum.mg, sw.mg_g), cls(sum.mg, sw.mg_g))}
+      ${row('Natrium', fmt(sum.na), 'g', fmt(sw.na_g), pct(sum.na, sw.na_g), cls(sum.na, sw.na_g))}
+      ${row('Kalium', fmt(sum.k), 'g', fmt(sw.k_g), pct(sum.k, sw.k_g), cls(sum.k, sw.k_g))}
+      ${row('DCAB', fmt(dcab), 'meq/kg TM', '', '', '')}
+    `;
+  }
+  el.innerHTML = html;
 }
 
 // ============================================================
-//  MISCHUNGEN (bearbeiten + in Ration)
+//  RATION: Buttons
+// ============================================================
+document.getElementById('addFeedBtn').onclick = () => {
+  if (!state.currentRation) state.currentRation = { id: 'local-' + Date.now(), name: 'Neue Ration', sollwert_id: null, komponenten: [] };
+  openSearchDialog(feed => {
+    state.currentRation.komponenten.push({ feed_id: feed.id, fm_kg: 0 });
+    renderFeeds(); renderBilanz();
+  });
+};
+document.getElementById('addMischungToRationBtn').onclick = () => {
+  if (!state.currentRation) state.currentRation = { id: 'local-' + Date.now(), name: 'Neue Ration', sollwert_id: null, komponenten: [] };
+  if (!state.mischungen.length) { alert('Keine Mischungen vorhanden.'); return; }
+  const names = state.mischungen.map((m, i) => `${i+1}: ${m.name}`).join('\n');
+  const choice = prompt('Welche Mischung einfügen?\n' + names);
+  const idx = parseInt(choice) - 1;
+  if (isNaN(idx) || !state.mischungen[idx]) return;
+  state.currentRation.komponenten.push({ type: 'mischung', mischung_id: state.mischungen[idx].id, fm_kg: 0 });
+  renderFeeds(); renderBilanz();
+};
+document.getElementById('saveRationBtn').onclick = () => {
+  if (!state.currentRation) { alert('Nichts zu speichern.'); return; }
+  const idx = state.rationen.findIndex(r => r.id === state.currentRation.id);
+  if (idx >= 0) state.rationen[idx] = state.currentRation;
+  else state.rationen.unshift(state.currentRation);
+  lsSet('rationen', state.rationen);
+  alert('Ration gespeichert (lokal).');
+};
+
+// ============================================================
+//  FUTTERMITTEL-SUCHE
+// ============================================================
+const searchDialog = document.getElementById('searchDialog');
+const searchInput = document.getElementById('searchInput');
+const searchResults = document.getElementById('searchResults');
+let searchCallback = null;
+
+function openSearchDialog(cb) {
+  searchInput.value = '';
+  renderSearchResults('');
+  searchCallback = cb;
+  searchDialog.showModal();
+  searchInput.focus();
+}
+searchInput.oninput = () => renderSearchResults(searchInput.value);
+document.getElementById('searchCancel').onclick = () => searchDialog.close();
+
+function renderSearchResults(q) {
+  const query = q.toLowerCase().trim();
+  const list = state.futtermittel.filter(f => !query || f.name.toLowerCase().includes(query) || String(f.id).includes(query)).slice(0, 80);
+  searchResults.innerHTML = list.map(f => `<div class="search-item" data-id="${f.id}"><div><b>${f.id}</b> – ${f.name}</div><div class="sub">${f.typ} · TM ${f.tm_g} g/kg · ME ${f.me} MJ/kg TM · CP ${f.cp} g/kg TM</div></div>`).join('') || '<div class="search-item">Keine Treffer.</div>';
+  searchResults.querySelectorAll('.search-item[data-id]').forEach(el => {
+    el.onclick = () => {
+      const feed = state.futtermittel.find(f => f.id === parseInt(el.dataset.id));
+      if (feed && searchCallback) searchCallback(feed);
+      searchDialog.close();
+    };
+  });
+}
+
+// ============================================================
+//  FUTTERMITTEL-TAB (alle Spalten + Preis + eigene)
+// ============================================================
+function renderFeedTable() {
+  const wrap = document.getElementById('feedTable');
+  if (!wrap) return;
+  const q = (document.getElementById('feedSearch')?.value || '').toLowerCase();
+  const list = state.futtermittel.filter(f => !f.ist_eigen && (!q || f.name.toLowerCase().includes(q) || String(f.id).includes(q)));
+  wrap.innerHTML = `<table class="data">
+    <thead><tr>
+      <th>Nr</th><th>Name</th><th>TM</th><th>XF</th><th>aNDFom</th><th>ADFom</th><th>CP</th><th>nXP</th><th>UDP</th><th>RNB</th><th>NEL</th><th>ME</th><th>ST+ZU</th><th>bST</th><th>CL</th><th>Ca</th><th>P</th><th>Mg</th><th>Na</th><th>K</th><th>Preis €/dt FM</th><th>Typ</th><th>Fe</th><th>Cu</th><th>Zn</th><th>Mn</th><th>Co</th><th>J</th><th>Se</th>
+    </tr></thead>
+    <tbody>${list.map(f => `<tr>
+      <td>${f.id}</td><td>${f.name}</td><td>${f.tm_g}</td><td>${f.xf||0}</td><td>${f.andfom||0}</td><td>${f.adfom||0}</td><td>${f.cp||0}</td><td>${f.nxp||0}</td><td>${f.udp||0}</td><td>${f.rnb||0}</td><td>${f.nel||0}</td><td>${f.me||0}</td><td>${f.st_zu||0}</td><td>${f.bst||0}</td><td>${f.cl||0}</td><td>${f.ca||0}</td><td>${f.p||0}</td><td>${f.mg||0}</td><td>${f.na||0}</td><td>${f.k||0}</td>
+      <td><input class="price-input" type="number" step="0.01" value="${f.preis_dt_fm||0}" data-price="${f.id}" /></td>
+      <td>${f.typ}</td><td>${f.fe||0}</td><td>${f.cu||0}</td><td>${f.zn||0}</td><td>${f.mn||0}</td><td>${f.co||0}</td><td>${f.j||0}</td><td>${f.se||0}</td>
+    </tr>`).join('')}</tbody></table>`;
+  wrap.querySelectorAll('input[data-price]').forEach(inp => {
+    inp.onchange = e => {
+      const id = parseInt(e.target.dataset.price);
+      const val = parseFloat(e.target.value) || 0;
+      const ov = lsGet('priceOverrides', {});
+      ov[id] = val;
+      lsSet('priceOverrides', ov);
+      const f = state.futtermittel.find(f => f.id === id);
+      if (f) f.preis_dt_fm = val;
+    };
+  });
+}
+document.getElementById('feedSearch').oninput = renderFeedTable;
+
+function renderOwnFeedTable() {
+  const wrap = document.getElementById('ownFeedTable');
+  if (!wrap) return;
+  const list = state.futtermittel.filter(f => f.ist_eigen);
+  wrap.innerHTML = `<table class="data">
+    <thead><tr><th>Nr</th><th>Name</th><th>TM</th><th>aNDFom</th><th>CP</th><th>ME</th><th>Ca</th><th>P</th><th>Preis</th><th>Typ</th><th></th></tr></thead>
+    <tbody>${list.map(f => `<tr>
+      <td>${f.id}</td><td>${f.name}</td><td>${f.tm_g}</td><td>${f.andfom||0}</td><td>${f.cp||0}</td><td>${f.me||0}</td><td>${f.ca||0}</td><td>${f.p||0}</td><td>${f.preis_dt_fm||0}</td><td>${f.typ}</td>
+      <td><button class="remove" data-del="${f.id}">×</button></td>
+    </tr>`).join('')}</tbody></table>`;
+  wrap.querySelectorAll('button[data-del]').forEach(btn => {
+    btn.onclick = e => {
+      const id = parseInt(e.target.dataset.del);
+      state.futtermittel = state.futtermittel.filter(f => f.id !== id);
+      lsSet('ownFeeds', state.futtermittel.filter(f => f.ist_eigen));
+      renderOwnFeedTable();
+    };
+  });
+}
+
+// ============================================================
+//  EIGENES FUTTERMITTEL
+// ============================================================
+const feedDialog = document.getElementById('feedDialog');
+document.getElementById('newFeedBtn').onclick = () => {
+  document.getElementById('feedDialogTitle').textContent = 'Neues Futtermittel';
+  ['feedName','feedTm','feedAndfom','feedCp','feedNxp','feedMe','feedStzu','feedBst','feedCa','feedP','feedMg','feedNa','feedK','feedPreis'].forEach(id => (document.getElementById(id).value = ''));
+  document.getElementById('feedTyp').value = 'KF';
+  feedDialog.showModal();
+};
+document.getElementById('feedCancel').onclick = () => feedDialog.close();
+document.getElementById('feedSave').onclick = () => {
+  const name = document.getElementById('feedName').value.trim();
+  if (!name) { alert('Name fehlt.'); return; }
+  const num = id => parseFloat(document.getElementById(id).value) || 0;
+  const newFeed = {
+    id: Date.now(), ist_eigen: true, name,
+    tm_g: num('feedTm'), andfom: num('feedAndfom'), cp: num('feedCp'), nxp: num('feedNxp'), me: num('feedMe'),
+    st_zu: num('feedStzu'), bst: num('feedBst'), ca: num('feedCa'), p: num('feedP'), mg: num('feedMg'),
+    na: num('feedNa'), k: num('feedK'), preis_dt_fm: num('feedPreis'), typ: document.getElementById('feedTyp').value
+  };
+  state.futtermittel.push(newFeed);
+  lsSet('ownFeeds', state.futtermittel.filter(f => f.ist_eigen));
+  feedDialog.close();
+  renderFeedTable();
+  renderOwnFeedTable();
+};
+
+// ============================================================
+//  MISCHUNGEN
 // ============================================================
 function renderMischungen() {
   const wrap = document.getElementById('mischungList');
@@ -420,54 +623,57 @@ function renderMischungen() {
     return `<div class="card" style="margin-bottom:10px">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
         <strong>${m.name}</strong>
-        <div>
-          <button class="btn-secondary" data-edit-mischung="${m.id}">Bearbeiten</button>
-          <button class="remove" data-del-mischung="${m.id}">×</button>
-        </div>
+        <div><button class="btn-secondary" data-edit-mischung="${m.id}">Bearbeiten</button><button class="remove" data-del-mischung="${m.id}">×</button></div>
       </div>
       <div class="sub">${(m.komponenten || []).length} Komponenten · ${info}</div>
     </div>`;
   }).join('');
   wrap.querySelectorAll('[data-edit-mischung]').forEach(btn => {
     btn.onclick = e => {
-      const id = e.target.dataset.editMischung;
-      state.currentMischung = state.mischungen.find(m => String(m.id) === String(id));
+      state.currentMischung = state.mischungen.find(m => String(m.id) === String(e.target.dataset.editMischung));
       renderMischungEditor();
-      document.getElementById('mischungEditorCard')?.scrollIntoView({ behavior: 'smooth' });
     };
   });
   wrap.querySelectorAll('[data-del-mischung]').forEach(btn => {
-    btn.onclick = async e => {
-      const id = e.target.dataset.delMischung;
-      if (!confirm('Mischung löschen?')) return;
-      state.mischungen = state.mischungen.filter(m => String(m.id) !== String(id));
-      try { await sb.from('mischungen').delete().eq('id', id); } catch (e) {}
-      localStorage.setItem('mischungen', JSON.stringify(state.mischungen));
+    btn.onclick = e => {
+      state.mischungen = state.mischungen.filter(m => String(m.id) !== String(e.target.dataset.delMischung));
+      lsSet('mischungen', state.mischungen);
       renderAll();
     };
   });
 }
+document.getElementById('newMischungBtn').onclick = () => {
+  const name = prompt('Name der Mischung:');
+  if (!name) return;
+  const newM = { id: 'local-' + Date.now(), name, komponenten: [], groesse_kg: 1000 };
+  state.mischungen.unshift(newM);
+  state.currentMischung = newM;
+  renderMischungen();
+  renderMischungEditor();
+};
 
 function renderMischungEditor() {
   const card = document.getElementById('mischungEditorCard');
   const wrap = document.getElementById('mischungEditorContent');
-  if (!card || !wrap) return;
   const m = state.currentMischung;
+  if (!card || !wrap) return;
   if (!m) { card.classList.add('hidden'); return; }
   card.classList.remove('hidden');
   wrap.innerHTML = `
     <div class="form-row">
-      <label>Name der Mischung<input id="mischungName" value="${m.name || ''}" /></label>
+      <label>Name<input id="mischungName" value="${m.name || ''}" /></label>
+      <label>Mischergröße (kg FM)<input id="mischungGroesse" type="number" value="${m.groesse_kg || 1000}" /></label>
     </div>
     <div id="mischungKomponenten"></div>
     <button class="btn-add" id="addMischungFeedBtn">+ Futtermittel zur Mischung</button>
     <button class="btn-primary" id="saveMischungBtn" style="margin-top:12px;width:100%">Mischung speichern</button>
-    <div class="section-title">Aggregierte Nährwerte</div>
+    <div class="section-title">Live-Bilanz der Mischung</div>
     <div id="mischungBilanz"></div>
   `;
   renderMischungKomponenten();
   renderMischungBilanz();
   document.getElementById('mischungName').oninput = e => { m.name = e.target.value; };
+  document.getElementById('mischungGroesse').oninput = e => { m.groesse_kg = parseFloat(e.target.value) || 1000; renderMischungBilanz(); };
   document.getElementById('addMischungFeedBtn').onclick = () => {
     openSearchDialog(feed => {
       m.komponenten = m.komponenten || [];
@@ -476,15 +682,12 @@ function renderMischungEditor() {
       renderMischungBilanz();
     });
   };
-  document.getElementById('saveMischungBtn').onclick = async () => {
-    m.updated_at = new Date().toISOString();
-    try {
-      const { data, error } = await sb.from('mischungen').upsert(m).select().single();
-      if (!error && data) m.id = data.id;
-    } catch (e) {}
-    localStorage.setItem('mischungen', JSON.stringify(state.mischungen));
-    renderAll();
-    alert('Mischung gespeichert.');
+  document.getElementById('saveMischungBtn').onclick = () => {
+    const sumPct = (m.komponenten || []).reduce((a, k) => a + (k.pct || 0), 0);
+    if (Math.abs(sumPct - 100) > 0.01) { alert('Mischung muss 100 % ergeben. Aktuell: ' + sumPct.toFixed(2) + ' %'); return; }
+    lsSet('mischungen', state.mischungen);
+    renderMischungen();
+    alert('Mischung gespeichert (lokal).');
   };
 }
 
@@ -495,18 +698,19 @@ function renderMischungKomponenten() {
   wrap.innerHTML = (m.komponenten || []).map((k, idx) => {
     const f = state.futtermittel.find(f => f.id === k.feed_id);
     if (!f) return '';
-    const tmKg = ((k.fm_kg || 0) * f.tm_g) / 1000;
+    const pct = k.pct || 0;
+    const kg = (pct / 100) * (m.groesse_kg || 1000);
     return `<div class="feed-row" data-idx="${idx}">
       <div><div>${f.id} – ${f.name}</div><div class="sub">${f.typ} · TM ${f.tm_g} g/kg · ME ${f.me} MJ/kg TM</div></div>
-      <input type="number" step="0.01" value="${k.fm_kg || 0}" data-field="mfm_kg" />
-      <div class="sub">${tmKg.toFixed(2)} kg TM</div>
+      <input type="number" step="0.01" value="${pct}" data-field="pct" placeholder="%" />
+      <div class="sub">${kg.toFixed(2)} kg FM</div>
       <button class="remove" data-mremove="${idx}">×</button>
     </div>`;
   }).join('');
-  wrap.querySelectorAll('input[data-field="mfm_kg"]').forEach(inp => {
+  wrap.querySelectorAll('input[data-field="pct"]').forEach(inp => {
     inp.onchange = e => {
       const idx = parseInt(e.target.closest('.feed-row').dataset.idx);
-      state.currentMischung.komponenten[idx].fm_kg = parseFloat(e.target.value) || 0;
+      state.currentMischung.komponenten[idx].pct = parseFloat(e.target.value) || 0;
       renderMischungKomponenten();
       renderMischungBilanz();
     };
@@ -525,10 +729,14 @@ function renderMischungBilanz() {
   const wrap = document.getElementById('mischungBilanz');
   const m = state.currentMischung;
   if (!wrap || !m) return;
-  const agg = mischungToFeed(m);
+  const sumPct = (m.komponenten || []).reduce((a, k) => a + (k.pct || 0), 0);
+  // Temporär fm_kg aus pct berechnen
+  const temp = { ...m, komponenten: (m.komponenten || []).map(k => ({ ...k, fm_kg: ((k.pct || 0) / 100) * (m.groesse_kg || 1000) })) };
+  const agg = mischungToFeed(temp);
   if (!agg) { wrap.innerHTML = '<p style="color:var(--muted)">Keine Komponenten.</p>'; return; }
-  const fmt = n => n.toLocaleString('de-DE', { maximumFractionDigits: 2 });
+  const fmt = n => (Math.round(n*100)/100).toLocaleString('de-DE');
   wrap.innerHTML = `
+    <div class="bilanz-item"><span>Summe %</span><span class="val ${Math.abs(sumPct - 100) < 0.01 ? 'status-ok' : 'status-bad'}">${sumPct.toFixed(2)} %</span><span class="soll">Soll 100 %</span></div>
     <div class="bilanz-item"><span>Trockenmasse</span><span class="val">${fmt(agg.tm_g)} g/kg FM</span></div>
     <div class="bilanz-item"><span>ME</span><span class="val">${fmt(agg.me)} MJ/kg TM</span></div>
     <div class="bilanz-item"><span>CP</span><span class="val">${fmt(agg.cp)} g/kg TM</span></div>
@@ -539,243 +747,87 @@ function renderMischungBilanz() {
   `;
 }
 
-document.getElementById('newMischungBtn').onclick = async () => {
-  const name = prompt('Name der Mischung:');
-  if (!name) return;
-  const newM = { id: 'local-' + Date.now(), user_id: state.user?.id, name, komponenten: [] };
-  state.mischungen.unshift(newM);
-  state.currentMischung = newM;
+// ============================================================
+//  SOLLWERTE-TAB
+// ============================================================
+function renderSollwertTable() {
+  const wrap = document.getElementById('sollwertTable');
+  if (!wrap) return;
+  const custom = lsGet('sollwerteCustom', {});
+  wrap.innerHTML = `<table class="data">
+    <thead><tr><th>ID</th><th>Name</th><th>TM g</th><th>aNDF %</th><th>CP g</th><th>ME MJ</th><th>Ca g</th><th>P g</th><th>Mg g</th><th>Na g</th><th>K g</th><th></th></tr></thead>
+    <tbody>${state.sollwerte.map(s => `<tr data-sid="${s.id}">
+      <td>${s.id}</td><td>${s.name}</td>
+      <td><input type="number" value="${s.tm_g}" data-sw="tm_g" /></td>
+      <td><input type="number" value="${s.andf_pct}" data-sw="andf_pct" /></td>
+      <td><input type="number" value="${s.cp_g}" data-sw="cp_g" /></td>
+      <td><input type="number" step="0.1" value="${s.me_mj}" data-sw="me_mj" /></td>
+      <td><input type="number" value="${s.ca_g}" data-sw="ca_g" /></td>
+      <td><input type="number" value="${s.p_g}" data-sw="p_g" /></td>
+      <td><input type="number" value="${s.mg_g}" data-sw="mg_g" /></td>
+      <td><input type="number" value="${s.na_g}" data-sw="na_g" /></td>
+      <td><input type="number" value="${s.k_g}" data-sw="k_g" /></td>
+      <td>${custom[s.id] ? `<button class="btn-secondary" data-reset="${s.id}">Zurücksetzen</button>` : ''}</td>
+    </tr>`).join('')}</tbody></table>`;
+  wrap.querySelectorAll('input[data-sw]').forEach(inp => {
+    inp.onchange = e => {
+      const sid = parseInt(e.target.closest('tr').dataset.sid);
+      const field = e.target.dataset.sw;
+      const val = parseFloat(e.target.value) || 0;
+      const c = lsGet('sollwerteCustom', {});
+      c[sid] = c[sid] || {};
+      c[sid][field] = val;
+      lsSet('sollwerteCustom', c);
+      const s = state.sollwerte.find(x => x.id === sid);
+      if (s) s[field] = val;
+      renderBilanz();
+    };
+  });
+  wrap.querySelectorAll('button[data-reset]').forEach(btn => {
+    btn.onclick = e => {
+      const sid = parseInt(e.target.dataset.reset);
+      const c = lsGet('sollwerteCustom', {});
+      delete c[sid];
+      lsSet('sollwerteCustom', c);
+      const orig = SOLLWERTE_ORIGINAL.find(x => x.id === sid);
+      const s = state.sollwerte.find(x => x.id === sid);
+      if (orig && s) Object.assign(s, orig);
+      renderSollwertTable();
+      renderBilanz();
+    };
+  });
+}
+document.getElementById('resetAllSollwerteBtn').onclick = () => {
+  if (!confirm('Alle Sollwerte auf Ursprung zurücksetzen?')) return;
+  lsSet('sollwerteCustom', {});
+  state.sollwerte = extendSollwerte(SOLLWERTE_ORIGINAL);
+  renderSollwertTable();
+  renderBilanz();
+};
+
+// ============================================================
+//  RENDER ALL
+// ============================================================
+function renderAll() {
+  renderFeeds();
+  renderBilanz();
+  renderFeedTable();
+  renderOwnFeedTable();
   renderMischungen();
   renderMischungEditor();
-};
-
-// ============================================================
-//  FUTTERMITTEL-SUCHE (Dialog)
-// ============================================================
-const searchDialog = document.getElementById('searchDialog');
-const searchInput = document.getElementById('searchInput');
-const searchResults = document.getElementById('searchResults');
-let searchCallback = null;
-
-function openSearchDialog(cb) {
-  searchInput.value = '';
-  renderSearchResults('');
-  searchCallback = cb;
-  searchDialog.showModal();
-  searchInput.focus();
+  renderSollwertTable();
 }
 
-document.getElementById('addFeedBtn').onclick = () => {
-  if (!state.currentRation) { alert('Bitte zuerst eine Ration erstellen.'); return; }
-  openSearchDialog(feed => {
-    state.currentRation.komponenten.push({ feed_id: feed.id, fm_kg: 0 });
-    renderFeeds(); renderBilanz();
-  });
-};
-// Mischung in Ration einfügen
-const addMischungBtn = document.getElementById('addMischungToRationBtn');
-if (addMischungBtn) {
-  addMischungBtn.onclick = () => {
-    if (!state.currentRation) { alert('Bitte zuerst eine Ration erstellen.'); return; }
-    if (!state.mischungen.length) { alert('Keine Mischungen vorhanden.'); return; }
-    const names = state.mischungen.map((m, i) => `${i+1}: ${m.name}`).join('\n');
-    const choice = prompt('Welche Mischung einfügen?\n' + names);
-    const idx = parseInt(choice) - 1;
-    if (isNaN(idx) || !state.mischungen[idx]) return;
-    state.currentRation.komponenten.push({ type: 'mischung', mischung_id: state.mischungen[idx].id, fm_kg: 0 });
-    renderFeeds(); renderBilanz();
-  };
-}
-
-searchInput.oninput = () => renderSearchResults(searchInput.value);
-
-function renderSearchResults(q) {
-  const query = q.toLowerCase().trim();
-  const list = state.futtermittel.filter(f => !query || f.name.toLowerCase().includes(query) || String(f.id).includes(query)).slice(0, 80);
-  searchResults.innerHTML = list.map(f => `<div class="search-item" data-id="${f.id}"><div><b>${f.id}</b> – ${f.name}</div><div class="sub">${f.typ} · TM ${f.tm_g} g/kg · ME ${f.me} MJ/kg TM · CP ${f.cp} g/kg TM</div></div>`).join('') || '<div class="search-item">Keine Treffer.</div>';
-  searchResults.querySelectorAll('.search-item[data-id]').forEach(el => {
-    el.onclick = () => {
-      const feed = state.futtermittel.find(f => f.id === parseInt(el.dataset.id));
-      if (feed && searchCallback) searchCallback(feed);
-      searchDialog.close();
-    };
-  });
-}
-document.getElementById('searchCancel').onclick = () => searchDialog.close();
-
 // ============================================================
-//  FUTTERMITTEL-TAB (wie vorher)
-// ============================================================
-function renderFeedTable() {
-  const wrap = document.getElementById('feedTable');
-  if (!wrap) return;
-  const q = (document.getElementById('feedSearch')?.value || '').toLowerCase();
-  const list = state.futtermittel.filter(f => !q || f.name.toLowerCase().includes(q) || String(f.id).includes(q));
-  wrap.innerHTML = list.map(f => {
-    const eig = f.ist_eigen ? ' <span style="color:var(--accent)">(eigen)</span>' : '';
-    return `<div class="feed-row"><div><div>${f.id} – ${f.name}${eig}</div><div class="sub">${f.typ} · TM ${f.tm_g} g/kg · ME ${f.me} MJ/kg TM · CP ${f.cp} g/kg TM</div></div><div class="sub"></div><div class="sub"></div><div>${f.ist_eigen ? `<button class="remove" data-del="${f.id}" title="Löschen">×</button>` : ''}</div></div>`;
-  }).join('');
-  wrap.querySelectorAll('button[data-del]').forEach(btn => {
-    btn.onclick = async e => {
-      const id = parseInt(e.target.dataset.del);
-      if (!confirm('Futtermittel wirklich löschen?')) return;
-      await sb.from('futtermittel').delete().eq('id', id);
-      localStorage.setItem('ownFeeds', JSON.stringify(state.futtermittel.filter(f => f.ist_eigen)));
-      await initApp();
-    };
-  });
-}
-const feedSearchEl = document.getElementById('feedSearch');
-if (feedSearchEl) feedSearchEl.oninput = () => renderFeedTable();
-
-// ============================================================
-//  EIGENES FUTTERMITTEL (wie vorher)
-// ============================================================
-const feedDialog = document.getElementById('feedDialog');
-document.getElementById('newFeedBtn').onclick = () => {
-  document.getElementById('feedDialogTitle').textContent = 'Neues Futtermittel';
-  ['feedName','feedTm','feedAndfom','feedCp','feedNxp','feedMe','feedStzu','feedBst','feedCa','feedP','feedMg','feedNa','feedK','feedPreis'].forEach(id => (document.getElementById(id).value = ''));
-  document.getElementById('feedTyp').value = 'KF';
-  feedDialog.showModal();
-};
-document.getElementById('feedCancel').onclick = () => feedDialog.close();
-document.getElementById('feedSave').onclick = async () => {
-  const name = document.getElementById('feedName').value.trim();
-  if (!name) { alert('Name fehlt.'); return; }
-  const num = id => parseFloat(document.getElementById(id).value) || 0;
-  const newFeed = {
-    id: Date.now(), user_id: state.user.id, ist_eigen: true, name,
-    tm_g: num('feedTm'), andfom: num('feedAndfom'), cp: num('feedCp'), nxp: num('feedNxp'), me: num('feedMe'),
-    st_zu: num('feedStzu'), bst: num('feedBst'), ca: num('feedCa'), p: num('feedP'), mg: num('feedMg'),
-    na: num('feedNa'), k: num('feedK'), preis_dt_fm: num('feedPreis'), typ: document.getElementById('feedTyp').value
-  };
-  state.futtermittel.push(newFeed);
-  try { await sb.from('futtermittel').upsert(newFeed); } catch (e) {}
-  feedDialog.close();
-  renderAll();
-};
-
-// ============================================================
-//  FUTTERPLAN (Mastabschnitte, automatischer Futterplan)
-// ============================================================
-function renderFutterplan() {
-  const wrap = document.getElementById('futterplanContent');
-  if (!wrap) return;
-  const fp = state.currentFutterplan;
-  if (!fp) { wrap.innerHTML = '<p style="color:var(--muted)">Kein Futterplan ausgewählt.</p>'; return; }
-  // Abschnitte: Liste von {start_kg, end_kg, tage, ration_id}
-  const abschnitte = fp.abschnitte || [];
-  wrap.innerHTML = abschnitte.map((a, idx) => {
-    const r = state.rationen.find(r => r.id === a.ration_id);
-    return `<div class="feed-row" data-idx="${idx}">
-      <div>
-        <div><b>${a.start_kg} – ${a.end_kg} kg</b> · ${a.tage} Tage</div>
-        <div class="sub">Ration: ${r ? r.name : '– keine –'}</div>
-      </div>
-      <div><input type="number" step="1" value="${a.tage}" data-fp-tage="${idx}" /></div>
-      <div><select data-fp-ration="${idx}">${state.rationen.map(r => `<option value="${r.id}" ${r.id === a.ration_id ? 'selected' : ''}>${r.name}</option>`).join('')}</select></div>
-      <div><button class="remove" data-fp-remove="${idx}">×</button></div>
-    </div>`;
-  }).join('');
-  wrap.querySelectorAll('input[data-fp-tage]').forEach(inp => {
-    inp.onchange = e => {
-      const idx = parseInt(e.target.dataset.fpTage);
-      fp.abschnitte[idx].tage = parseInt(e.target.value) || 0;
-    };
-  });
-  wrap.querySelectorAll('select[data-fp-ration]').forEach(sel => {
-    sel.onchange = e => {
-      const idx = parseInt(e.target.dataset.fpRation);
-      fp.abschnitte[idx].ration_id = e.target.value;
-      renderFutterplanSummary();
-    };
-  });
-  wrap.querySelectorAll('button[data-fp-remove]').forEach(btn => {
-    btn.onclick = e => {
-      const idx = parseInt(e.target.dataset.fpRemove);
-      fp.abschnitte.splice(idx, 1);
-      renderFutterplan();
-      renderFutterplanSummary();
-    };
-  });
-  renderFutterplanSummary();
-}
-
-function renderFutterplanSummary() {
-  const wrap = document.getElementById('futterplanSummary');
-  if (!wrap) return;
-  const fp = state.currentFutterplan;
-  if (!fp) { wrap.innerHTML = ''; return; }
-  // Gesamtverbrauch pro Futtermittel aggregieren
-  const gesamt = {};
-  let kosten = 0, tageGesamt = 0;
-  (fp.abschnitte || []).forEach(a => {
-    const r = state.rationen.find(r => r.id === a.ration_id);
-    if (!r) return;
-    tageGesamt += a.tage || 0;
-    (r.komponenten || []).forEach(k => {
-      let f;
-      if (k.type === 'mischung') {
-        const m = state.mischungen.find(m => m.id === k.mischung_id);
-        f = m ? mischungToFeed(m) : null;
-      } else {
-        f = state.futtermittel.find(f => f.id === k.feed_id);
-      }
-      if (!f) return;
-      const key = f.id + '|' + f.name;
-      gesamt[key] = gesamt[key] || { name: f.name, fm_kg: 0, tm_kg: 0, preis: 0 };
-      const fm = (k.fm_kg || 0) * (a.tage || 0);
-      gesamt[key].fm_kg += fm;
-      gesamt[key].tm_kg += fm * f.tm_g / 1000;
-      gesamt[key].preis += fm * (f.preis_dt_fm || 0) / 100;
-      kosten += fm * (f.preis_dt_fm || 0) / 100;
-    });
-  });
-  const fmt = n => n.toLocaleString('de-DE', { maximumFractionDigits: 2 });
-  const zeilen = Object.values(gesamt).map(g => `<div class="bilanz-item"><span>${g.name}</span><span class="val">${fmt(g.fm_kg)} kg FM · ${fmt(g.tm_kg)} kg TM</span><span class="soll">${fmt(g.preis)} €</span></div>`).join('');
-  wrap.innerHTML = `
-    <div class="section-title">Gesamtverbrauch pro Tier (${tageGesamt} Tage)</div>
-    ${zeilen || '<p style="color:var(--muted)">Keine Rationen zugeordnet.</p>'}
-    <div class="bilanz-item" style="margin-top:8px;border-top:1px solid var(--border);padding-top:8px"><span><b>Gesamtkosten</b></span><span class="val"><b>${fmt(kosten)} €</b></span><span></span></div>
-  `;
-}
-
-document.getElementById('newFutterplanBtn').onclick = async () => {
-  const name = prompt('Name des Futterplans:');
-  if (!name) return;
-  const newFp = {
-    id: 'local-' + Date.now(),
-    user_id: state.user?.id,
-    name,
-    abschnitte: [
-      { start_kg: 200, end_kg: 300, tage: 30, ration_id: state.rationen[0]?.id || null },
-      { start_kg: 300, end_kg: 400, tage: 40, ration_id: state.rationen[0]?.id || null },
-      { start_kg: 400, end_kg: 500, tage: 50, ration_id: state.rationen[0]?.id || null },
-      { start_kg: 500, end_kg: 600, tage: 50, ration_id: state.rationen[0]?.id || null },
-    ]
-  };
-  state.futterplan.unshift(newFp);
-  state.currentFutterplan = newFp;
-  renderFutterplan();
-};
-
-document.getElementById('addAbschnittBtn').onclick = () => {
-  const fp = state.currentFutterplan;
-  if (!fp) { alert('Bitte zuerst einen Futterplan anlegen.'); return; }
-  fp.abschnitte = fp.abschnitte || [];
-  fp.abschnitte.push({ start_kg: 0, end_kg: 0, tage: 30, ration_id: state.rationen[0]?.id || null });
-  renderFutterplan();
-};
-
-// ============================================================
-//  TABS (mit Futterplan-Tab)
+//  TABS
 // ============================================================
 document.querySelectorAll('nav button').forEach(btn => {
   btn.onclick = () => {
     document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
     btn.classList.add('active');
     document.querySelectorAll('main > section').forEach(s => s.classList.add('hidden'));
-    document.getElementById('tab-' + btn.dataset.tab).classList.remove('hidden');
+    const tab = document.getElementById('tab-' + btn.dataset.tab);
+    if (tab) tab.classList.remove('hidden');
   };
 });
 
@@ -785,3 +837,13 @@ document.querySelectorAll('nav button').forEach(btn => {
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('service-worker.js').catch(() => {});
 }
+
+// ============================================================
+//  START
+// ============================================================
+window.addEventListener('DOMContentLoaded', () => {
+  // Ohne Login direkt starten
+  state.loggedIn = false;
+  showApp();
+  initApp();
+});
